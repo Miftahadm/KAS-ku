@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { AdminCmsView } from './components/AdminCmsView';
 import { ApkShareModal } from './components/ApkShareModal';
 import { DashboardView } from './components/DashboardView';
 import { DevOpsArchitectureView } from './components/DevOpsArchitectureView';
+import { DriveConfirmModal } from './components/DriveConfirmModal';
 import { ReceiptPreviewModal } from './components/ReceiptPreviewModal';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar, type NavTabId } from './components/Sidebar';
@@ -10,17 +12,33 @@ import { TopBar } from './components/TopBar';
 import { TransactionModal } from './components/TransactionModal';
 import { TransactionsView } from './components/TransactionsView';
 import { WalletsBudgetsView } from './components/WalletsBudgetsView';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import {
   applyTransactionToWallets,
   calculateCashflowSummary,
   evaluateBudgets,
 } from './lib/financeEngine';
 import {
+  DEFAULT_DRIVE_FILENAME,
+  DEFAULT_DRIVE_FOLDER,
+  getDriveAccessToken,
+  initGoogleAuth,
+  listAppDriveFiles,
+  signInWithGoogleDrive,
+  signOutGoogleDrive,
+  switchGoogleDriveAccount,
+  syncDatasetWithGoogleDrive,
+  type DriveStorageTarget,
+} from './lib/googleDriveSync';
+import {
   clearSyncQueue,
+  createLocalSeedDataset,
   enqueueSyncMutation,
+  getDeviceMeta,
   loadOfflineDataset,
   loadSyncQueue,
   saveOfflineDataset,
+  setDeviceMeta,
 } from './lib/offlineDb';
 import type {
   AppSettings,
@@ -32,30 +50,14 @@ import type {
   WalletType,
 } from './types/finance';
 
-const DEFAULT_SETTINGS: AppSettings = {
-  id: 'global',
-  brandName: 'KAS-ku',
-  entityName: 'Kopi & Roti Nusantara UMKM',
-  welcomeHeadline: 'Ringkasan Arus Kas & Operasional',
-  tagline: 'Pencatatan kas offline-first dengan sinkronisasi GitHub & laporan resmi.',
-  accentColor: 'emerald',
-  defaultTheme: 'light',
-  tableDensity: 'comfortable',
-  currencySymbol: 'Rp',
-  apkVersion: '2.4.0',
-  apkDownloadUrl: '',
-  enableReceiptOcr: true,
-  enableBudgetAlerts: true,
-  autoSyncOnOnline: true,
-  updatedAt: new Date().toISOString(),
-};
+const DEFAULT_SETTINGS: AppSettings = createLocalSeedDataset().appSettings;
 
 const TAB_TITLES: Record<NavTabId, string> = {
   dashboard: 'Ringkasan Arus Kas',
   transactions: 'Buku Kas & Lampiran Struk',
   wallets: 'Multi-Dompet & Anggaran',
   reports: 'Laporan Resmi PDF & Excel',
-  admin: 'Admin CMS Terenkripsi',
+  admin: 'Admin CMS & Keamanan Perangkat',
   devops: 'Arsitektur 6-Lapis & API',
 };
 
@@ -71,12 +73,31 @@ export default function App() {
   });
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [isOfflineSimulated, setIsOfflineSimulated] = useState(false);
+
+  // Offline-first by default; Online Mode + Google Drive unlocks only after device installation
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    install: nativeInstall,
+    confirmManualInstall,
+  } = usePWAInstall();
+
+  const [isOfflineMode, setIsOfflineMode] = useState(true);
   const [isBrowserOffline, setIsBrowserOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Google Drive Auth & user-defined storage target
+  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  const [hasDriveToken, setHasDriveToken] = useState(false);
+  const [driveConfirmOpen, setDriveConfirmOpen] = useState(false);
+  const [driveTarget, setDriveTarget] = useState<DriveStorageTarget>({
+    folderName: DEFAULT_DRIVE_FOLDER,
+    fileName: DEFAULT_DRIVE_FILENAME,
+  });
 
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -84,10 +105,6 @@ export default function App() {
   const [apkModalOpen, setApkModalOpen] = useState(false);
   const [previewTx, setPreviewTx] = useState<Transaction | null>(null);
 
-  // Admin Bearer token kept strictly in React memory (never persisted in localStorage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-
-  // Sync Tailwind dark class with root <html>
   useEffect(() => {
     const root = document.documentElement;
     if (theme === 'dark') {
@@ -97,7 +114,6 @@ export default function App() {
     }
   }, [theme]);
 
-  // Monitor browser online/offline state
   useEffect(() => {
     const onOnline = () => setIsBrowserOffline(false);
     const onOffline = () => setIsBrowserOffline(true);
@@ -109,147 +125,84 @@ export default function App() {
     };
   }, []);
 
+  // Initialize Firebase Google Auth state listener
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth(
+      (user) => {
+        setGoogleUser(user);
+        setHasDriveToken(Boolean(getDriveAccessToken()));
+      },
+      () => {
+        setGoogleUser(null);
+        setHasDriveToken(false);
+      }
+    );
+    return () => unsubscribe();
+  }, []);
+
+  // When device gets installed, allow switching to Online Mode automatically if network is available
+  useEffect(() => {
+    if (isInstalled && !isBrowserOffline) {
+      setIsOfflineMode(false);
+    } else if (!isInstalled) {
+      setIsOfflineMode(true);
+    }
+  }, [isInstalled, isBrowserOffline]);
+
   const showNotice = useCallback((msg: string) => {
     setStatusNotice(msg);
     setTimeout(() => {
       setStatusNotice((curr) => (curr === msg ? null : curr));
-    }, 4500);
+    }, 5000);
   }, []);
 
-  // Sync document title dynamically with Admin CMS brandName
   useEffect(() => {
     if (dataset.appSettings?.brandName) {
       document.title = `${dataset.appSettings.brandName} — Manajemen Keuangan & Arus Kas Offline-First`;
     }
   }, [dataset.appSettings?.brandName]);
 
-  const applyRemoteSettingsIfNewer = useCallback(
-    async (remoteSettings: AppSettings, notifyOnRemoteChange: boolean) => {
-      if (!remoteSettings || !remoteSettings.updatedAt) return;
-      setDataset((prev) => {
-        const prevTs = Date.parse(prev.appSettings?.updatedAt || '') || 0;
-        const nextTs = Date.parse(remoteSettings.updatedAt) || 0;
-        if (nextTs <= prevTs) return prev;
-
-        const nextDataset: FinanceDataset = {
-          ...prev,
-          appSettings: remoteSettings,
-        };
-        if (remoteSettings.defaultTheme) {
-          setTheme(remoteSettings.defaultTheme);
-        }
-        void saveOfflineDataset(nextDataset);
-        if (notifyOnRemoteChange) {
-          showNotice('Konfigurasi aplikasi diperbarui oleh Admin.');
-        }
-        return nextDataset;
-      });
-    },
-    [showNotice]
-  );
-
-  // Offline-first boot sequence: load IndexedDB immediately, then reconcile with /api/bootstrap if online
+  // Pure Offline-First Boot: loads from IndexedDB or creates local seed dataset with zero server dependency
   useEffect(() => {
     let active = true;
 
-    async function init() {
-      const [localData, localQueue] = await Promise.all([
+    async function initOfflineFirst() {
+      const [localData, localQueue, savedDriveTarget] = await Promise.all([
         loadOfflineDataset(),
         loadSyncQueue(),
+        getDeviceMeta('drive_storage_target'),
       ]);
 
-      if (active && localData) {
+      if (!active) return;
+
+      if (
+        savedDriveTarget &&
+        typeof savedDriveTarget === 'object' &&
+        typeof (savedDriveTarget as DriveStorageTarget).fileName === 'string'
+      ) {
+        setDriveTarget(savedDriveTarget as DriveStorageTarget);
+      }
+
+      if (localData) {
         setDataset(localData);
         setSyncQueue(localQueue);
         if (localData.appSettings?.defaultTheme) {
           setTheme(localData.appSettings.defaultTheme);
         }
-        setLoading(false);
+      } else {
+        const seed = createLocalSeedDataset();
+        await saveOfflineDataset(seed);
+        setDataset(seed);
+        setSyncQueue([]);
       }
-
-      if (navigator.onLine) {
-        try {
-          const res = await fetch('/api/bootstrap');
-          const json = await res.json();
-          if (active && json.ok && json.data) {
-            if (!localData || localQueue.length === 0) {
-              setDataset(json.data);
-              if (json.data.appSettings?.defaultTheme) {
-                setTheme(json.data.appSettings.defaultTheme);
-              }
-              await saveOfflineDataset(json.data);
-            } else {
-              // Keep local pending mutations, refresh appSettings from cloud
-              const updatedLocal: FinanceDataset = {
-                ...localData,
-                appSettings: json.data.appSettings,
-              };
-              setDataset(updatedLocal);
-              if (json.data.appSettings?.defaultTheme) {
-                setTheme(json.data.appSettings.defaultTheme);
-              }
-              await saveOfflineDataset(updatedLocal);
-            }
-          }
-        } catch {
-          // Remain usable completely offline
-        }
-      }
-
-      if (active) setLoading(false);
+      setLoading(false);
     }
 
-    init();
+    void initOfflineFirst();
     return () => {
       active = false;
     };
   }, []);
-
-  // Real-time cross-device Admin CMS synchronization (SSE + focus/visibility/online fallback)
-  useEffect(() => {
-    if (isOfflineSimulated || isBrowserOffline) return;
-
-    const pullLatestSettings = async () => {
-      try {
-        const res = await fetch('/api/settings', { cache: 'no-store' });
-        const json = await res.json();
-        if (json.ok && json.appSettings) {
-          await applyRemoteSettingsIfNewer(json.appSettings, true);
-        }
-      } catch {
-        // Ignore transient offline error
-      }
-    };
-
-    let es: EventSource | null = null;
-    if (typeof EventSource !== 'undefined') {
-      es = new EventSource('/api/settings/stream');
-      es.addEventListener('appSettings:updated', (evt) => {
-        try {
-          const parsed = JSON.parse((evt as MessageEvent).data) as AppSettings;
-          void applyRemoteSettingsIfNewer(parsed, true);
-        } catch {
-          // Ignore malformed event
-        }
-      });
-    }
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void pullLatestSettings();
-      }
-    };
-    window.addEventListener('focus', pullLatestSettings);
-    window.addEventListener('online', pullLatestSettings);
-    document.addEventListener('visibilitychange', onVisibility);
-
-    return () => {
-      es?.close();
-      window.removeEventListener('focus', pullLatestSettings);
-      window.removeEventListener('online', pullLatestSettings);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [isOfflineSimulated, isBrowserOffline, applyRemoteSettingsIfNewer]);
 
   const persistMutation = useCallback(
     async (nextDataset: FinanceDataset, mutation: SyncQueueItem) => {
@@ -261,63 +214,110 @@ export default function App() {
     []
   );
 
-  const handleSyncNow = useCallback(async () => {
-    if (isOfflineSimulated || isBrowserOffline || isSyncing) return;
+  const handleGoogleSignIn = async () => {
+    if (!isInstalled) {
+      showNotice('Instal aplikasi di perangkat terlebih dahulu untuk terhubung ke Google Drive.');
+      return;
+    }
+    try {
+      const { user } = await signInWithGoogleDrive();
+      setGoogleUser(user);
+      setHasDriveToken(true);
+      setIsOfflineMode(false);
+      showNotice(`Terhubung ke Google Drive (${user.email}).`);
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.'
+      );
+    }
+  };
+
+  const handleSwitchGoogleAccount = async () => {
+    if (!isInstalled) {
+      showNotice('Instal aplikasi di perangkat terlebih dahulu untuk mengganti Google Drive.');
+      return;
+    }
+    try {
+      const { user } = await switchGoogleDriveAccount();
+      setGoogleUser(user);
+      setHasDriveToken(true);
+      setIsOfflineMode(false);
+      // Reset fileId so the new Google Drive creates/finds its own file in the configured folder
+      const nextTarget: DriveStorageTarget = {
+        folderName: driveTarget.folderName,
+        fileName: driveTarget.fileName,
+      };
+      setDriveTarget(nextTarget);
+      await setDeviceMeta('drive_storage_target', nextTarget);
+      showNotice(`Google Drive diganti ke akun ${user.email}.`);
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? err.message : 'Gagal mengganti akun Google Drive.'
+      );
+    }
+  };
+
+  const handleUpdateDriveTarget = async (next: DriveStorageTarget) => {
+    setDriveTarget(next);
+    await setDeviceMeta('drive_storage_target', next);
+  };
+
+  const handleListDriveFiles = async () => {
+    if (!isInstalled) return [];
+    const token = getDriveAccessToken();
+    if (!token) return [];
+    return listAppDriveFiles(token);
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutGoogleDrive();
+    setGoogleUser(null);
+    setHasDriveToken(false);
+    showNotice('Koneksi Google Drive diputuskan. Data tetap aman secara offline.');
+  };
+
+  const handleExecuteDriveSync = async () => {
+    if (!isInstalled) {
+      setDriveConfirmOpen(false);
+      showNotice('Instal aplikasi di perangkat terlebih dahulu untuk sinkronisasi Google Drive.');
+      return;
+    }
+    const token = getDriveAccessToken();
+    if (!token) {
+      setDriveConfirmOpen(false);
+      showNotice('Silakan Sign in with Google terlebih dahulu.');
+      return;
+    }
     setIsSyncing(true);
     try {
-      const res = await fetch('/api/sync/github', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          clientId: 'kasku-web-client',
-          lastSyncedAt: dataset.lastSyncedAt,
-          mutations: syncQueue,
-          snapshot: {
-            wallets: dataset.wallets,
-            categories: dataset.categories,
-            transactions: dataset.transactions,
-            budgets: dataset.budgets,
-          },
-        }),
-      });
-      const json = await res.json();
-      if (res.ok && json.ok && json.data) {
-        setDataset(json.data);
-        setSyncQueue([]);
-        await saveOfflineDataset(json.data);
-        await clearSyncQueue();
-        showNotice(
-          `Sinkronisasi selesai (${json.githubSync?.mode === 'github-api' ? 'GitHub API' : 'Cloud Ledger'} · SHA ${json.githubSync?.commitSha ?? '-'}).`
-        );
-      } else {
-        showNotice(json.error || 'Sinkronisasi gagal.');
+      const result = await syncDatasetWithGoogleDrive(token, dataset, driveTarget);
+      const updatedTarget: DriveStorageTarget = {
+        ...driveTarget,
+        fileId: result.driveFile.id,
+        fileName: result.driveFile.name,
+      };
+      setDriveTarget(updatedTarget);
+      await setDeviceMeta('drive_storage_target', updatedTarget);
+
+      setDataset(result.mergedDataset);
+      setSyncQueue([]);
+      await saveOfflineDataset(result.mergedDataset);
+      await clearSyncQueue();
+      if (result.mergedDataset.appSettings?.defaultTheme) {
+        setTheme(result.mergedDataset.appSettings.defaultTheme);
       }
-    } catch {
-      showNotice('Koneksi ke server sinkronisasi gagal. Data tetap aman di penyimpanan lokal.');
+      setDriveConfirmOpen(false);
+      showNotice(
+        `Tersinkronisasi ke Google Drive ${googleUser?.email ?? ''} (${driveTarget.folderName ? `${driveTarget.folderName}/` : ''}${result.driveFile.name}) · ${result.resolvedConflicts} konflik diselesaikan.`
+      );
+    } catch (err) {
+      showNotice(
+        err instanceof Error ? err.message : 'Sinkronisasi Google Drive gagal.'
+      );
     } finally {
       setIsSyncing(false);
     }
-  }, [dataset, isBrowserOffline, isOfflineSimulated, isSyncing, showNotice, syncQueue]);
-
-  // Auto-sync when switching back online if enabled and queue has items
-  useEffect(() => {
-    const effectiveOffline = isOfflineSimulated || isBrowserOffline;
-    if (
-      !effectiveOffline &&
-      dataset.appSettings.autoSyncOnOnline &&
-      syncQueue.length > 0 &&
-      !isSyncing
-    ) {
-      handleSyncNow();
-    }
-  }, [
-    isOfflineSimulated,
-    isBrowserOffline,
-    dataset.appSettings.autoSyncOnOnline,
-    syncQueue.length,
-    isSyncing,
-    handleSyncNow,
-  ]);
+  };
 
   const summary = useMemo(
     () => calculateCashflowSummary(dataset.wallets, dataset.transactions, selectedMonth),
@@ -367,7 +367,6 @@ export default function App() {
     const txMonth = newTx.occurredAt.slice(0, 7);
     setSelectedMonth(txMonth);
 
-    // Check budget threshold alert
     if (newTx.type === 'EXPENSE' && dataset.appSettings.enableBudgetAlerts) {
       const nextEvals = evaluateBudgets(
         dataset.budgets,
@@ -382,27 +381,11 @@ export default function App() {
         showNotice(
           `Peringatan Anggaran ${hit.categoryName}: penggunaan mencapai ${hit.utilizationPct}% dari batas bulanan.`
         );
-        if (!isOfflineSimulated && !isBrowserOffline && hit.budget.notifyTelegram) {
-          fetch('/api/monitoring/alert', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              level: hit.status === 'exceeded' ? 'error' : 'warning',
-              source: 'telegram',
-              title: `Peringatan Anggaran ${hit.categoryName}`,
-              message: `Utilisasi ${hit.utilizationPct}% (${hit.spentAmount} / ${hit.budget.limitAmount}).`,
-            }),
-          }).catch(() => {});
-        }
         return;
       }
     }
 
-    showNotice(
-      isOfflineSimulated || isBrowserOffline
-        ? 'Transaksi disimpan secara offline ke database lokal.'
-        : 'Transaksi dicatat ke buku kas.'
-    );
+    showNotice('Transaksi tersimpan di database lokal perangkat.');
   };
 
   const handleDeleteTransaction = async (txId: string) => {
@@ -474,7 +457,7 @@ export default function App() {
         queuedAt: nowIso,
       }
     );
-    showNotice(`Dompet "${newWallet.name}" ditambahkan.`);
+    showNotice(`Dompet "${newWallet.name}" ditambahkan ke penyimpanan lokal.`);
   };
 
   const handleSaveBudget = async (input: {
@@ -529,6 +512,10 @@ export default function App() {
   };
 
   const handleSendTelegramSummary = async () => {
+    if (!isInstalled || isOfflineMode || isBrowserOffline) {
+      showNotice('Aktifkan aplikasi terinstal dan mode online untuk mengirim ringkasan.');
+      return;
+    }
     await fetch('/api/monitoring/alert', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -546,6 +533,23 @@ export default function App() {
     setDataset(nextDataset);
     setTheme(nextSettings.defaultTheme);
     await saveOfflineDataset(nextDataset);
+    await enqueueSyncMutation({
+      id: `mut-${Date.now()}`,
+      entity: 'settings',
+      entityId: 'global',
+      action: 'UPSERT',
+      queuedAt: nextSettings.updatedAt,
+    });
+    setSyncQueue((prev) => [
+      ...prev,
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'settings',
+        entityId: 'global',
+        action: 'UPSERT',
+        queuedAt: nextSettings.updatedAt,
+      },
+    ]);
   };
 
   return (
@@ -563,25 +567,39 @@ export default function App() {
         <TopBar
           sectionTitle={TAB_TITLES[activeTab]}
           settings={dataset.appSettings}
-          isOfflineSimulated={isOfflineSimulated}
+          isInstalled={isInstalled}
+          isInstallable={isInstallable}
+          isIOS={isIOS}
+          isOfflineMode={isOfflineMode}
           isBrowserOffline={isBrowserOffline}
+          googleUser={googleUser}
+          hasDriveToken={hasDriveToken}
           pendingSyncCount={syncQueue.length}
           isSyncing={isSyncing}
           lastSyncedAt={dataset.lastSyncedAt}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          onToggleSimulatedOffline={() => {
-            setIsOfflineSimulated((v) => {
+          onToggleOfflineMode={() => {
+            if (!isInstalled) return;
+            setIsOfflineMode((v) => {
               const next = !v;
               showNotice(
                 next
-                  ? 'Mode Offline (Simulasi) aktif. Semua transaksi tetap tersimpan di IndexedDB lokal.'
-                  : 'Mode Online aktif kembali.'
+                  ? 'Mode Offline diaktifkan. Transaksi tetap tersimpan lokal di perangkat.'
+                  : 'Mode Online diaktifkan. Anda dapat menyinkronkan database ke Google Drive.'
               );
               return next;
             });
           }}
-          onSyncNow={handleSyncNow}
+          onGoogleSignIn={handleGoogleSignIn}
+          onSwitchGoogleAccount={handleSwitchGoogleAccount}
+          onGoogleSignOut={handleGoogleSignOut}
+          onRequestDriveSync={() => setDriveConfirmOpen(true)}
+          onNativeInstall={nativeInstall}
+          onConfirmManualInstall={async () => {
+            await confirmManualInstall();
+            showNotice('Aplikasi terpasang di perangkat! PIN Admin perangkat & Sinkronisasi Google Drive kini aktif.');
+          }}
           onOpenNewTx={() => setTxModalOpen(true)}
           onOpenMobileNav={() => setMobileNavOpen(true)}
         />
@@ -673,8 +691,22 @@ export default function App() {
               {activeTab === 'admin' && (
                 <AdminCmsView
                   settings={dataset.appSettings}
-                  adminToken={adminToken}
-                  onSetAdminToken={setAdminToken}
+                  isInstalled={isInstalled}
+                  isInstallable={isInstallable}
+                  isIOS={isIOS}
+                  googleUser={googleUser}
+                  hasDriveToken={hasDriveToken}
+                  driveTarget={driveTarget}
+                  onNativeInstall={nativeInstall}
+                  onConfirmManualInstall={async () => {
+                    await confirmManualInstall();
+                    showNotice('Aplikasi terpasang di perangkat! Silakan tentukan PIN Admin Anda dan pilih Google Drive penyimpanan.');
+                  }}
+                  onGoogleSignIn={handleGoogleSignIn}
+                  onSwitchGoogleAccount={handleSwitchGoogleAccount}
+                  onUpdateDriveTarget={handleUpdateDriveTarget}
+                  onListDriveFiles={handleListDriveFiles}
+                  onRequestDriveSync={() => setDriveConfirmOpen(true)}
                   onSettingsUpdated={handleSettingsUpdated}
                 />
               )}
@@ -704,6 +736,16 @@ export default function App() {
         transaction={previewTx}
         settings={dataset.appSettings}
         onClose={() => setPreviewTx(null)}
+      />
+
+      <DriveConfirmModal
+        open={driveConfirmOpen}
+        actionLabel="Sinkronkan ke Google Drive"
+        description={`Aplikasi akan membaca dan memperbarui berkas "${driveTarget.folderName ? `${driveTarget.folderName}/` : ''}${driveTarget.fileName}" pada Google Drive akun ${googleUser?.email ?? 'Anda'} dengan ${dataset.transactions.length} transaksi, ${dataset.wallets.length} dompet, dan pengaturan aplikasi terbaru.`}
+        accentColor={dataset.appSettings.accentColor}
+        loading={isSyncing}
+        onConfirm={handleExecuteDriveSync}
+        onCancel={() => setDriveConfirmOpen(false)}
       />
     </div>
   );
