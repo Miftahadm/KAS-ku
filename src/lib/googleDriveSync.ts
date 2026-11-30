@@ -284,6 +284,22 @@ export async function syncDatasetWithGoogleDrive(
       localDataset.transactions.map((t) => ({ ...t, syncStatus: 'SYNCED' as const }))
     );
     const budgetsMerge = mergeEntitiesLWW(remoteDataset.budgets ?? [], localDataset.budgets);
+    const posProductsMerge = mergeEntitiesLWW(
+      remoteDataset.posProducts ?? [],
+      localDataset.posProducts ?? []
+    );
+    const posOrdersMerge = mergeEntitiesLWW(
+      remoteDataset.posOrders ?? [],
+      (localDataset.posOrders ?? []).map((o) => ({ ...o, syncStatus: 'SYNCED' as const }))
+    );
+    const posCustomersMerge = mergeEntitiesLWW(
+      remoteDataset.posCustomers ?? [],
+      localDataset.posCustomers ?? []
+    );
+    const posShiftsMerge = mergeEntitiesLWW(
+      remoteDataset.posShifts ?? [],
+      localDataset.posShifts ?? []
+    );
 
     const localSettingsTs = Date.parse(localDataset.appSettings?.updatedAt || '') || 0;
     const remoteSettingsTs = Date.parse(remoteDataset.appSettings?.updatedAt || '') || 0;
@@ -294,13 +310,21 @@ export async function syncDatasetWithGoogleDrive(
       walletsMerge.conflictCount +
       categoriesMerge.conflictCount +
       txMerge.conflictCount +
-      budgetsMerge.conflictCount;
+      budgetsMerge.conflictCount +
+      posProductsMerge.conflictCount +
+      posOrdersMerge.conflictCount +
+      posCustomersMerge.conflictCount +
+      posShiftsMerge.conflictCount;
 
     mergedDataset = {
       wallets: walletsMerge.merged,
       categories: categoriesMerge.merged,
       transactions: txMerge.merged.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
       budgets: budgetsMerge.merged,
+      posProducts: posProductsMerge.merged,
+      posOrders: posOrdersMerge.merged.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+      posCustomers: posCustomersMerge.merged,
+      posShifts: posShiftsMerge.merged.sort((a, b) => b.openedAt.localeCompare(a.openedAt)),
       appSettings: latestSettings,
       lastSyncedAt: nowIso,
     };
@@ -309,6 +333,10 @@ export async function syncDatasetWithGoogleDrive(
       ...localDataset,
       transactions: localDataset.transactions.map((t) => ({
         ...t,
+        syncStatus: 'SYNCED' as const,
+      })),
+      posOrders: (localDataset.posOrders ?? []).map((o) => ({
+        ...o,
         syncStatus: 'SYNCED' as const,
       })),
       lastSyncedAt: nowIso,

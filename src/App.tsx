@@ -5,6 +5,10 @@ import { ApkShareModal } from './components/ApkShareModal';
 import { DashboardView } from './components/DashboardView';
 import { DevOpsArchitectureView } from './components/DevOpsArchitectureView';
 import { DriveConfirmModal } from './components/DriveConfirmModal';
+import { PosHistoryShiftView } from './components/PosHistoryShiftView';
+import { PosInventoryView } from './components/PosInventoryView';
+import { PosReceiptModal } from './components/PosReceiptModal';
+import { PosTerminalView } from './components/PosTerminalView';
 import { ReceiptPreviewModal } from './components/ReceiptPreviewModal';
 import { ReportsView } from './components/ReportsView';
 import { Sidebar, type NavTabId } from './components/Sidebar';
@@ -32,6 +36,7 @@ import {
 } from './lib/googleDriveSync';
 import {
   clearSyncQueue,
+  createDefaultPosSeed,
   createLocalSeedDataset,
   enqueueSyncMutation,
   getDeviceMeta,
@@ -40,10 +45,21 @@ import {
   saveOfflineDataset,
   setDeviceMeta,
 } from './lib/offlineDb';
+import {
+  applyPosSaleToProducts,
+  calculatePosCartTotals,
+  generatePosReceiptDataUrl,
+} from './lib/posEngine';
 import type {
+  AppOperationMode,
   AppSettings,
   Budget,
   FinanceDataset,
+  PosCustomer,
+  PosOrder,
+  PosOrderItem,
+  PosProduct,
+  PosShift,
   SyncQueueItem,
   Transaction,
   Wallet,
@@ -57,6 +73,9 @@ const TAB_TITLES: Record<NavTabId, string> = {
   transactions: 'Buku Kas & Lampiran Struk',
   wallets: 'Multi-Dompet & Anggaran',
   reports: 'Laporan Resmi PDF & Excel',
+  pos_terminal: 'Kasir POS (KAS-plus)',
+  pos_inventory: 'Katalog Produk, Stok & HPP',
+  pos_history: 'Riwayat Struk, Pelanggan & Shift',
   admin: 'Admin CMS & Keamanan Perangkat',
   devops: 'Arsitektur 6-Lapis & API',
 };
@@ -70,11 +89,14 @@ export default function App() {
     transactions: [],
     budgets: [],
     appSettings: DEFAULT_SETTINGS,
+    posProducts: [],
+    posOrders: [],
+    posCustomers: [],
+    posShifts: [],
   });
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Offline-first by default; Online Mode + Google Drive unlocks only after device installation
   const {
     isInstallable,
     isInstalled,
@@ -90,7 +112,6 @@ export default function App() {
   const [isSyncing, setIsSyncing] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Google Drive Auth & user-defined storage target
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [hasDriveToken, setHasDriveToken] = useState(false);
   const [driveConfirmOpen, setDriveConfirmOpen] = useState(false);
@@ -104,6 +125,10 @@ export default function App() {
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [apkModalOpen, setApkModalOpen] = useState(false);
   const [previewTx, setPreviewTx] = useState<Transaction | null>(null);
+  const [previewPosOrder, setPreviewPosOrder] = useState<PosOrder | null>(null);
+  const [resumedPosOrder, setResumedPosOrder] = useState<PosOrder | null>(null);
+
+  const isKasPlus = dataset.appSettings.appMode === 'kasplus';
 
   useEffect(() => {
     const root = document.documentElement;
@@ -125,7 +150,6 @@ export default function App() {
     };
   }, []);
 
-  // Initialize Firebase Google Auth state listener
   useEffect(() => {
     const unsubscribe = initGoogleAuth(
       (user) => {
@@ -140,7 +164,6 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // When device gets installed, allow switching to Online Mode automatically if network is available
   useEffect(() => {
     if (isInstalled && !isBrowserOffline) {
       setIsOfflineMode(false);
@@ -157,12 +180,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (dataset.appSettings?.brandName) {
-      document.title = `${dataset.appSettings.brandName} — Manajemen Keuangan & Arus Kas Offline-First`;
-    }
-  }, [dataset.appSettings?.brandName]);
+    const brand =
+      dataset.appSettings?.appMode === 'kasplus' &&
+      dataset.appSettings?.brandName === 'KAS-ku'
+        ? 'KAS-plus'
+        : dataset.appSettings?.brandName || 'KAS-ku';
+    document.title =
+      dataset.appSettings?.appMode === 'kasplus'
+        ? `${brand} — Manajemen Keuangan & POS Terpadu Offline-First`
+        : `${brand} — Manajemen Keuangan & Arus Kas Offline-First`;
+  }, [dataset.appSettings?.brandName, dataset.appSettings?.appMode]);
 
-  // Pure Offline-First Boot: loads from IndexedDB or creates local seed dataset with zero server dependency
+  // If user switches to standard KAS-ku mode while on a POS route, route back to dashboard
+  useEffect(() => {
+    if (
+      !isKasPlus &&
+      (activeTab === 'pos_terminal' ||
+        activeTab === 'pos_inventory' ||
+        activeTab === 'pos_history')
+    ) {
+      setActiveTab('dashboard');
+    }
+  }, [isKasPlus, activeTab]);
+
   useEffect(() => {
     let active = true;
 
@@ -204,15 +244,58 @@ export default function App() {
     };
   }, []);
 
-  const persistMutation = useCallback(
-    async (nextDataset: FinanceDataset, mutation: SyncQueueItem) => {
+  const persistMutations = useCallback(
+    async (nextDataset: FinanceDataset, mutations: SyncQueueItem[]) => {
       setDataset(nextDataset);
-      setSyncQueue((prev) => [...prev, mutation]);
+      setSyncQueue((prev) => [...prev, ...mutations]);
       await saveOfflineDataset(nextDataset);
-      await enqueueSyncMutation(mutation);
+      for (const m of mutations) {
+        await enqueueSyncMutation(m);
+      }
     },
     []
   );
+
+  const persistMutation = useCallback(
+    async (nextDataset: FinanceDataset, mutation: SyncQueueItem) => {
+      await persistMutations(nextDataset, [mutation]);
+    },
+    [persistMutations]
+  );
+
+  const handleChangeAppMode = async (mode: AppOperationMode) => {
+    if (dataset.appSettings.appMode === mode) return;
+    const nowIso = new Date().toISOString();
+    const posFallback = createDefaultPosSeed();
+    const nextSettings: AppSettings = {
+      ...dataset.appSettings,
+      appMode: mode,
+      updatedAt: nowIso,
+    };
+    const nextDataset: FinanceDataset = {
+      ...dataset,
+      appSettings: nextSettings,
+      posProducts: dataset.posProducts?.length ? dataset.posProducts : posFallback.posProducts,
+      posOrders: dataset.posOrders?.length ? dataset.posOrders : posFallback.posOrders,
+      posCustomers: dataset.posCustomers?.length ? dataset.posCustomers : posFallback.posCustomers,
+      posShifts: dataset.posShifts?.length ? dataset.posShifts : posFallback.posShifts,
+    };
+
+    await persistMutation(nextDataset, {
+      id: `mut-${Date.now()}`,
+      entity: 'settings',
+      entityId: 'global',
+      action: 'UPSERT',
+      queuedAt: nowIso,
+    });
+
+    if (mode === 'kasplus') {
+      setActiveTab('pos_terminal');
+      showNotice('Mode KAS-plus aktif! Modul Kasir POS, Produk & Stok, dan Shift tersinkron dengan data kas.');
+    } else {
+      showNotice('Mode Standar KAS-ku aktif. Fitur POS dinonaktifkan dan data tetap tersimpan aman.');
+    }
+  };
 
   const handleGoogleSignIn = async () => {
     if (!isInstalled) {
@@ -242,7 +325,6 @@ export default function App() {
       setGoogleUser(user);
       setHasDriveToken(true);
       setIsOfflineMode(false);
-      // Reset fileId so the new Google Drive creates/finds its own file in the configured folder
       const nextTarget: DriveStorageTarget = {
         folderName: driveTarget.folderName,
         fileName: driveTarget.fileName,
@@ -333,6 +415,16 @@ export default function App() {
         selectedMonth
       ),
     [dataset.budgets, dataset.transactions, dataset.categories, selectedMonth]
+  );
+
+  const activeShift = useMemo(
+    () => (dataset.posShifts ?? []).find((s) => s.status === 'OPEN') ?? null,
+    [dataset.posShifts]
+  );
+
+  const heldOrders = useMemo(
+    () => (dataset.posOrders ?? []).filter((o) => o.status === 'HOLD'),
+    [dataset.posOrders]
   );
 
   const handleCreateTransaction = async (
@@ -511,6 +603,516 @@ export default function App() {
     showNotice('Target anggaran bulanan disimpan.');
   };
 
+  // --- POS Handlers (KAS-plus Synchronized Operations) ---
+  const handleCompletePosOrder = async (payload: {
+    orderIdToReplace?: string;
+    items: PosOrderItem[];
+    discountAmount: number;
+    taxRatePct: number;
+    walletId: string;
+    paidAmount: number;
+    customerId?: string;
+    customerName: string;
+    note?: string;
+  }): Promise<PosOrder> => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const targetWallet = dataset.wallets.find((w) => w.id === payload.walletId);
+    if (!targetWallet) throw new Error('Dompet pembayaran tidak ditemukan.');
+
+    const totals = calculatePosCartTotals(
+      payload.items,
+      payload.discountAmount,
+      payload.taxRatePct
+    );
+    const changeAmount =
+      targetWallet.type === 'CASH' ? Math.max(0, payload.paidAmount - totals.total) : 0;
+
+    const existingOrderCount = (dataset.posOrders ?? []).length + 1;
+    const dateStamp = nowIso.slice(0, 10).replace(/-/g, '');
+    const invoiceNumber = `INV-${dateStamp}-${String(existingOrderCount).padStart(3, '0')}`;
+    const orderId = payload.orderIdToReplace ?? `pos-${Date.now().toString(36)}`;
+    const txId = `tx-${Date.now().toString(36)}`;
+
+    const order: PosOrder = {
+      id: orderId,
+      invoiceNumber,
+      items: payload.items,
+      subtotal: totals.subtotal,
+      discountAmount: totals.discountApplied,
+      taxRatePct: payload.taxRatePct,
+      taxAmount: totals.taxAmount,
+      total: totals.total,
+      totalCogs: totals.totalCogs,
+      grossProfit: totals.grossProfit,
+      walletId: targetWallet.id,
+      paymentMethodLabel: targetWallet.name,
+      paidAmount: targetWallet.type === 'CASH' ? payload.paidAmount : totals.total,
+      changeAmount,
+      customerId: payload.customerId,
+      customerName: payload.customerName,
+      cashierName: activeShift?.cashierName ?? 'Kasir Utama',
+      shiftId: activeShift?.id,
+      linkedTransactionId: txId,
+      status: 'COMPLETED',
+      note: payload.note,
+      occurredAt: nowIso,
+      syncStatus: 'PENDING',
+      syncVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const receiptSvgUrl = generatePosReceiptDataUrl(order, dataset.appSettings);
+    const salesCategoryId =
+      dataset.categories.find((c) => c.type === 'INCOME')?.id ?? 'c-sales';
+
+    const linkedTx: Transaction = {
+      id: txId,
+      walletId: targetWallet.id,
+      categoryId: salesCategoryId,
+      type: 'INCOME',
+      amount: order.total,
+      description: `POS ${order.invoiceNumber} (${totals.itemCount} item)`,
+      merchant: order.customerName,
+      occurredAt: nowIso,
+      receiptName: `struk-${order.invoiceNumber}.svg`,
+      receiptDataUrl: receiptSvgUrl,
+      posOrderId: order.id,
+      syncStatus: 'PENDING',
+      syncVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    // 1. Update Wallet Balance
+    const nextWallets = applyTransactionToWallets(dataset.wallets, linkedTx, 'apply');
+    // 2. Deduct Product Stock
+    const nextProducts = applyPosSaleToProducts(
+      dataset.posProducts ?? [],
+      order.items,
+      'deduct'
+    );
+    // 3. Update Customer Stats
+    const nextCustomers = (dataset.posCustomers ?? []).map((c) =>
+      c.id === payload.customerId
+        ? {
+            ...c,
+            totalSpent: c.totalSpent + order.total,
+            visitCount: c.visitCount + 1,
+            points: c.points + Math.floor(order.total / 10000),
+            syncVersion: c.syncVersion + 1,
+            updatedAt: nowIso,
+          }
+        : c
+    );
+    // 4. Update Open Cashier Shift
+    const nextShifts = (dataset.posShifts ?? []).map((sh) =>
+      activeShift && sh.id === activeShift.id
+        ? {
+            ...sh,
+            totalSales: sh.totalSales + order.total,
+            orderCount: sh.orderCount + 1,
+            expectedCash:
+              targetWallet.type === 'CASH'
+                ? sh.expectedCash + order.total
+                : sh.expectedCash,
+            syncVersion: sh.syncVersion + 1,
+            updatedAt: nowIso,
+          }
+        : sh
+    );
+    // 5. Save Order & Linked Transaction
+    const prevOrders = dataset.posOrders ?? [];
+    const nextOrders = payload.orderIdToReplace
+      ? [order, ...prevOrders.filter((o) => o.id !== payload.orderIdToReplace)]
+      : [order, ...prevOrders];
+
+    const nextTransactions = [linkedTx, ...dataset.transactions];
+
+    await persistMutations(
+      {
+        ...dataset,
+        wallets: nextWallets,
+        transactions: nextTransactions,
+        posProducts: nextProducts,
+        posOrders: nextOrders,
+        posCustomers: nextCustomers,
+        posShifts: nextShifts,
+      },
+      [
+        { id: `mut-tx-${Date.now()}`, entity: 'transaction', entityId: linkedTx.id, action: 'UPSERT', queuedAt: nowIso },
+        { id: `mut-pos-${Date.now() + 1}`, entity: 'pos_order', entityId: order.id, action: 'UPSERT', queuedAt: nowIso },
+      ]
+    );
+
+    setSelectedMonth(nowIso.slice(0, 7));
+    showNotice(
+      `Struk ${order.invoiceNumber} selesai! Saldo "${targetWallet.name}", stok produk, dan Buku Kas otomatis tersinkron.`
+    );
+    return order;
+  };
+
+  const handleHoldPosOrder = async (payload: {
+    items: PosOrderItem[];
+    discountAmount: number;
+    taxRatePct: number;
+    customerId?: string;
+    customerName: string;
+    note?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const totals = calculatePosCartTotals(
+      payload.items,
+      payload.discountAmount,
+      payload.taxRatePct
+    );
+    const holdOrder: PosOrder = {
+      id: `pos-hold-${Date.now().toString(36)}`,
+      invoiceNumber: `HOLD-${Date.now().toString().slice(-5)}`,
+      items: payload.items,
+      subtotal: totals.subtotal,
+      discountAmount: totals.discountApplied,
+      taxRatePct: payload.taxRatePct,
+      taxAmount: totals.taxAmount,
+      total: totals.total,
+      totalCogs: totals.totalCogs,
+      grossProfit: totals.grossProfit,
+      walletId: dataset.wallets[0]?.id ?? 'w-cash',
+      paymentMethodLabel: 'Menunggu Pembayaran',
+      paidAmount: 0,
+      changeAmount: 0,
+      customerId: payload.customerId,
+      customerName: payload.customerName,
+      cashierName: activeShift?.cashierName ?? 'Kasir Utama',
+      shiftId: activeShift?.id,
+      status: 'HOLD',
+      note: payload.note,
+      occurredAt: nowIso,
+      syncStatus: 'PENDING',
+      syncVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await persistMutation(
+      {
+        ...dataset,
+        posOrders: [holdOrder, ...(dataset.posOrders ?? [])],
+      },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_order',
+        entityId: holdOrder.id,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice(`Pesanan atas nama "${holdOrder.customerName}" ditahan sementara.`);
+  };
+
+  const handleVoidPosOrder = async (orderId: string) => {
+    const target = (dataset.posOrders ?? []).find((o) => o.id === orderId);
+    if (!target || target.status !== 'COMPLETED') return;
+
+    const nowIso = new Date().toISOString();
+    // 1. Mark Order VOIDED
+    const nextOrders = (dataset.posOrders ?? []).map((o) =>
+      o.id === orderId
+        ? {
+            ...o,
+            status: 'VOIDED' as const,
+            syncStatus: 'PENDING' as const,
+            syncVersion: o.syncVersion + 1,
+            updatedAt: nowIso,
+          }
+        : o
+    );
+    // 2. Restore Product Stock
+    const nextProducts = applyPosSaleToProducts(
+      dataset.posProducts ?? [],
+      target.items,
+      'restore'
+    );
+    // 3. Revert linked Transaction & Wallet balance
+    const linkedTx = dataset.transactions.find(
+      (t) => t.id === target.linkedTransactionId && !t.deletedAt
+    );
+    const nextWallets = linkedTx
+      ? applyTransactionToWallets(dataset.wallets, linkedTx, 'revert')
+      : dataset.wallets;
+    const nextTransactions = linkedTx
+      ? dataset.transactions.map((t) =>
+          t.id === linkedTx.id
+            ? {
+                ...t,
+                deletedAt: nowIso,
+                syncStatus: 'PENDING' as const,
+                syncVersion: t.syncVersion + 1,
+                updatedAt: nowIso,
+              }
+            : t
+        )
+      : dataset.transactions;
+
+    await persistMutation(
+      {
+        ...dataset,
+        wallets: nextWallets,
+        transactions: nextTransactions,
+        posProducts: nextProducts,
+        posOrders: nextOrders,
+      },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_order',
+        entityId: orderId,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+
+    showNotice(`Struk ${target.invoiceNumber} dibatalkan (Void). Stok & saldo dompet telah dikembalikan.`);
+  };
+
+  const handleSavePosProduct = async (
+    input: Omit<PosProduct, 'id' | 'syncVersion' | 'createdAt' | 'updatedAt'>,
+    existingId?: string
+  ) => {
+    const nowIso = new Date().toISOString();
+    const prevList = dataset.posProducts ?? [];
+    const existing = existingId ? prevList.find((p) => p.id === existingId) : undefined;
+    const saved: PosProduct = existing
+      ? {
+          ...existing,
+          ...input,
+          syncVersion: existing.syncVersion + 1,
+          updatedAt: nowIso,
+        }
+      : {
+          ...input,
+          id: `prod-${Date.now().toString(36)}`,
+          syncVersion: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+
+    const nextProducts = existing
+      ? prevList.map((p) => (p.id === existing.id ? saved : p))
+      : [saved, ...prevList];
+
+    await persistMutation(
+      { ...dataset, posProducts: nextProducts },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_product',
+        entityId: saved.id,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice(`Produk POS "${saved.name}" disimpan.`);
+  };
+
+  const handleDeletePosProduct = async (productId: string) => {
+    const nowIso = new Date().toISOString();
+    const nextProducts = (dataset.posProducts ?? []).map((p) =>
+      p.id === productId
+        ? { ...p, deletedAt: nowIso, syncVersion: p.syncVersion + 1, updatedAt: nowIso }
+        : p
+    );
+    await persistMutation(
+      { ...dataset, posProducts: nextProducts },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_product',
+        entityId: productId,
+        action: 'DELETE',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice('Produk POS dihapus dari katalog.');
+  };
+
+  const handleAdjustPosStock = async (payload: {
+    productId: string;
+    delta: number;
+    reason: string;
+    recordExpense: boolean;
+    walletId?: string;
+    totalCost?: number;
+  }) => {
+    const target = (dataset.posProducts ?? []).find((p) => p.id === payload.productId);
+    if (!target) return;
+    const nowIso = new Date().toISOString();
+
+    const nextProducts = (dataset.posProducts ?? []).map((p) =>
+      p.id === payload.productId
+        ? {
+            ...p,
+            stock: Math.max(0, p.stock + payload.delta),
+            syncVersion: p.syncVersion + 1,
+            updatedAt: nowIso,
+          }
+        : p
+    );
+
+    let nextWallets = dataset.wallets;
+    let nextTransactions = dataset.transactions;
+
+    if (payload.recordExpense && payload.walletId && (payload.totalCost ?? 0) > 0) {
+      const expenseCategoryId =
+        dataset.categories.find((c) => c.id === 'c-stock')?.id ??
+        dataset.categories.find((c) => c.type === 'EXPENSE')?.id ??
+        'c-stock';
+      const restockTx: Transaction = {
+        id: `tx-restock-${Date.now().toString(36)}`,
+        walletId: payload.walletId,
+        categoryId: expenseCategoryId,
+        type: 'EXPENSE',
+        amount: Math.round(payload.totalCost ?? 0),
+        description: `Restok POS: ${target.name} (+${payload.delta} ${target.unit}) · ${payload.reason}`,
+        merchant: 'Pembelian Stok POS',
+        occurredAt: nowIso,
+        syncStatus: 'PENDING',
+        syncVersion: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      nextWallets = applyTransactionToWallets(dataset.wallets, restockTx, 'apply');
+      nextTransactions = [restockTx, ...dataset.transactions];
+    }
+
+    await persistMutation(
+      {
+        ...dataset,
+        wallets: nextWallets,
+        transactions: nextTransactions,
+        posProducts: nextProducts,
+      },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_product',
+        entityId: target.id,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+
+    showNotice(
+      payload.recordExpense
+        ? `Stok "${target.name}" diperbarui dan biaya restok tercatat di Buku Kas & Dompet.`
+        : `Stok "${target.name}" diperbarui.`
+    );
+  };
+
+  const handleAddPosCustomer = async (input: {
+    name: string;
+    phone: string;
+    email?: string;
+    notes?: string;
+  }): Promise<PosCustomer> => {
+    const nowIso = new Date().toISOString();
+    const customer: PosCustomer = {
+      id: `cust-${Date.now().toString(36)}`,
+      name: input.name,
+      phone: input.phone,
+      email: input.email,
+      notes: input.notes,
+      totalSpent: 0,
+      visitCount: 0,
+      points: 0,
+      syncVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await persistMutation(
+      {
+        ...dataset,
+        posCustomers: [...(dataset.posCustomers ?? []), customer],
+      },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_customer',
+        entityId: customer.id,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice(`Pelanggan "${customer.name}" ditambahkan.`);
+    return customer;
+  };
+
+  const handleOpenPosShift = async (input: {
+    cashierName: string;
+    walletId: string;
+    openingCash: number;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const shift: PosShift = {
+      id: `shift-${Date.now().toString(36)}`,
+      cashierName: input.cashierName,
+      walletId: input.walletId,
+      openedAt: nowIso,
+      openingCash: input.openingCash,
+      expectedCash: input.openingCash,
+      totalSales: 0,
+      orderCount: 0,
+      status: 'OPEN',
+      syncVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await persistMutation(
+      {
+        ...dataset,
+        posShifts: [shift, ...(dataset.posShifts ?? [])],
+      },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_shift',
+        entityId: shift.id,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice(`Shift kasir "${shift.cashierName}" dibuka.`);
+  };
+
+  const handleClosePosShift = async (input: {
+    shiftId: string;
+    actualCash: number;
+    notes?: string;
+  }) => {
+    const nowIso = new Date().toISOString();
+    const nextShifts = (dataset.posShifts ?? []).map((sh) =>
+      sh.id === input.shiftId
+        ? {
+            ...sh,
+            status: 'CLOSED' as const,
+            closedAt: nowIso,
+            actualCash: input.actualCash,
+            cashDifference: input.actualCash - sh.expectedCash,
+            notes: input.notes,
+            syncVersion: sh.syncVersion + 1,
+            updatedAt: nowIso,
+          }
+        : sh
+    );
+    await persistMutation(
+      { ...dataset, posShifts: nextShifts },
+      {
+        id: `mut-${Date.now()}`,
+        entity: 'pos_shift',
+        entityId: input.shiftId,
+        action: 'UPSERT',
+        queuedAt: nowIso,
+      }
+    );
+    showNotice('Shift kasir ditutup & rekap selisih kas tersimpan.');
+  };
+
   const handleSendTelegramSummary = async () => {
     if (!isInstalled || isOfflineMode || isBrowserOffline) {
       showNotice('Aktifkan aplikasi terinstal dan mode online untuk mengirim ringkasan.');
@@ -579,6 +1181,7 @@ export default function App() {
           lastSyncedAt={dataset.lastSyncedAt}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onChangeAppMode={handleChangeAppMode}
           onToggleOfflineMode={() => {
             if (!isInstalled) return;
             setIsOfflineMode((v) => {
@@ -642,6 +1245,9 @@ export default function App() {
                   transactions={dataset.transactions}
                   categories={dataset.categories}
                   budgetEvaluations={budgetEvaluations}
+                  posOrders={dataset.posOrders}
+                  posProducts={dataset.posProducts}
+                  activeShift={activeShift}
                   settings={dataset.appSettings}
                   selectedMonth={selectedMonth}
                   onSelectMonth={setSelectedMonth}
@@ -685,6 +1291,55 @@ export default function App() {
                   settings={dataset.appSettings}
                   selectedMonth={selectedMonth}
                   onSelectMonth={setSelectedMonth}
+                  posOrders={dataset.posOrders}
+                  posProducts={dataset.posProducts}
+                />
+              )}
+
+              {isKasPlus && activeTab === 'pos_terminal' && (
+                <PosTerminalView
+                  products={dataset.posProducts ?? []}
+                  wallets={dataset.wallets}
+                  customers={dataset.posCustomers ?? []}
+                  heldOrders={heldOrders}
+                  activeShift={activeShift}
+                  settings={dataset.appSettings}
+                  resumedOrder={resumedPosOrder}
+                  onClearResumedOrder={() => setResumedPosOrder(null)}
+                  onCompleteOrder={handleCompletePosOrder}
+                  onHoldOrder={handleHoldPosOrder}
+                  onQuickAddCustomer={(c) => handleAddPosCustomer(c)}
+                  onOpenShift={handleOpenPosShift}
+                  onCloseShift={handleClosePosShift}
+                  onInspectReceipt={setPreviewPosOrder}
+                  onNavigateInventory={() => setActiveTab('pos_inventory')}
+                />
+              )}
+
+              {isKasPlus && activeTab === 'pos_inventory' && (
+                <PosInventoryView
+                  products={dataset.posProducts ?? []}
+                  wallets={dataset.wallets}
+                  settings={dataset.appSettings}
+                  onSaveProduct={handleSavePosProduct}
+                  onDeleteProduct={handleDeletePosProduct}
+                  onAdjustStock={handleAdjustPosStock}
+                />
+              )}
+
+              {isKasPlus && activeTab === 'pos_history' && (
+                <PosHistoryShiftView
+                  orders={dataset.posOrders ?? []}
+                  customers={dataset.posCustomers ?? []}
+                  shifts={dataset.posShifts ?? []}
+                  settings={dataset.appSettings}
+                  onInspectReceipt={setPreviewPosOrder}
+                  onResumeHoldOrder={(order) => {
+                    setResumedPosOrder(order);
+                    setActiveTab('pos_terminal');
+                  }}
+                  onVoidOrder={handleVoidPosOrder}
+                  onAddCustomer={handleAddPosCustomer}
                 />
               )}
 
@@ -738,10 +1393,16 @@ export default function App() {
         onClose={() => setPreviewTx(null)}
       />
 
+      <PosReceiptModal
+        order={previewPosOrder}
+        settings={dataset.appSettings}
+        onClose={() => setPreviewPosOrder(null)}
+      />
+
       <DriveConfirmModal
         open={driveConfirmOpen}
         actionLabel="Sinkronkan ke Google Drive"
-        description={`Aplikasi akan membaca dan memperbarui berkas "${driveTarget.folderName ? `${driveTarget.folderName}/` : ''}${driveTarget.fileName}" pada Google Drive akun ${googleUser?.email ?? 'Anda'} dengan ${dataset.transactions.length} transaksi, ${dataset.wallets.length} dompet, dan pengaturan aplikasi terbaru.`}
+        description={`Aplikasi akan membaca dan memperbarui berkas "${driveTarget.folderName ? `${driveTarget.folderName}/` : ''}${driveTarget.fileName}" pada Google Drive akun ${googleUser?.email ?? 'Anda'} dengan ${dataset.transactions.length} transaksi, ${dataset.wallets.length} dompet${isKasPlus ? `, ${(dataset.posOrders ?? []).length} struk POS, dan ${(dataset.posProducts ?? []).length} produk` : ''}.`}
         accentColor={dataset.appSettings.accentColor}
         loading={isSyncing}
         onConfirm={handleExecuteDriveSync}

@@ -3,8 +3,11 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  Package,
   ReceiptText,
+  ShoppingCart,
   Smartphone,
+  Store,
   Wallet as WalletIcon,
   X,
 } from 'lucide-react';
@@ -18,6 +21,9 @@ export type NavTabId =
   | 'transactions'
   | 'wallets'
   | 'reports'
+  | 'pos_terminal'
+  | 'pos_inventory'
+  | 'pos_history'
   | 'admin'
   | 'devops';
 
@@ -30,11 +36,20 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: NavTabId; label: string; icon: typeof LayoutDashboard }> = [
+const CORE_NAV_ITEMS: Array<{ id: NavTabId; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'dashboard', label: 'Ringkasan', icon: LayoutDashboard },
   { id: 'transactions', label: 'Buku Kas & Struk', icon: ReceiptText },
   { id: 'wallets', label: 'Dompet & Anggaran', icon: WalletIcon },
   { id: 'reports', label: 'Laporan PDF/Excel', icon: FileSpreadsheet },
+];
+
+const POS_NAV_ITEMS: Array<{ id: NavTabId; label: string; icon: typeof ShoppingCart }> = [
+  { id: 'pos_terminal', label: 'Kasir POS', icon: ShoppingCart },
+  { id: 'pos_inventory', label: 'Produk & Stok', icon: Package },
+  { id: 'pos_history', label: 'Riwayat & Shift', icon: Store },
+];
+
+const SYSTEM_NAV_ITEMS: Array<{ id: NavTabId; label: string; icon: typeof Lock }> = [
   { id: 'admin', label: 'Admin CMS', icon: Lock },
   { id: 'devops', label: 'Arsitektur 6-Lapis', icon: Layers },
 ];
@@ -49,15 +64,41 @@ export function Sidebar({
 }: SidebarProps) {
   const [avatarError, setAvatarError] = useState(false);
   const accent = getAccentClasses(settings.accentColor);
+  const isKasPlus = settings.appMode === 'kasplus';
+  const displayBrand =
+    isKasPlus && settings.brandName === 'KAS-ku' ? 'KAS-plus' : settings.brandName;
+
+  const renderNavButton = (item: { id: NavTabId; label: string; icon: typeof LayoutDashboard }) => {
+    const Icon = item.icon;
+    const isActive = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        onClick={() => {
+          onSelectTab(item.id);
+          onCloseMobile();
+        }}
+        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 ${
+          isActive
+            ? accent.activeNav
+            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+        }`}
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        <span className="truncate">{item.label}</span>
+      </button>
+    );
+  };
 
   const navContent = (
-    <div className="flex h-full flex-col justify-between bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 px-4 py-5">
+    <div className="flex h-full flex-col justify-between bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 px-4 py-5 overflow-y-auto">
       <div>
         <div className="flex items-center justify-between px-2 pb-6">
           <div className="flex items-center gap-2.5 min-w-0">
             <KaskuLogo size={28} accentColor={settings.accentColor} />
             <span className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-              {settings.brandName}
+              {displayBrand}
             </span>
           </div>
           <button
@@ -70,33 +111,27 @@ export function Sidebar({
           </button>
         </div>
 
-        <nav className="space-y-1" aria-label="Menu utama">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectTab(item.id);
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 ${
-                  isActive
-                    ? accent.activeNav
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
+        <nav className="space-y-4" aria-label="Menu utama">
+          <div className="space-y-1">
+            {CORE_NAV_ITEMS.map(renderNavButton)}
+          </div>
+
+          {isKasPlus && (
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+              <p className="px-3 pb-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Modul POS · KAS-plus
+              </p>
+              {POS_NAV_ITEMS.map(renderNavButton)}
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+            {SYSTEM_NAV_ITEMS.map(renderNavButton)}
+          </div>
         </nav>
       </div>
 
-      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+      <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
         <button
           type="button"
           onClick={() => {
@@ -133,7 +168,7 @@ export function Sidebar({
               {settings.entityName}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Personal & UMKM
+              {isKasPlus ? 'Mode KAS-plus (POS Aktif)' : 'Mode KAS-ku (Standar)'}
             </p>
           </div>
         </div>

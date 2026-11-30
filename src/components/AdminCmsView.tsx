@@ -572,6 +572,25 @@ export function AdminCmsView({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Mode Operasional Aplikasi
+            </label>
+            <select
+              value={draft.appMode ?? 'kasku'}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  appMode: e.target.value as 'kasku' | 'kasplus',
+                })
+              }
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            >
+              <option value="kasku">KAS-ku (Standar — Fitur POS Nonaktif)</option>
+              <option value="kasplus">KAS-plus (Mode POS Terintegrasi Aktif)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Nama Aplikasi (Brand)
             </label>
             <input
@@ -668,6 +687,44 @@ export function AdminCmsView({
               </select>
             </div>
           </div>
+
+          {draft.appMode === 'kasplus' && (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Tarif Pajak / PPN Default POS (%)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={draft.posTaxRatePct ?? 0}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      posTaxRatePct: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono-tabular text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Catatan Kaki Struk POS
+                </label>
+                <input
+                  type="text"
+                  value={draft.posReceiptFooter ?? ''}
+                  onChange={(e) =>
+                    setDraft({ ...draft, posReceiptFooter: e.target.value })
+                  }
+                  placeholder="Terima kasih telah berbelanja!"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+              </div>
+            </>
+          )}
         </div>
 
         <div className="flex flex-wrap gap-6 pt-2 border-t border-slate-100 dark:border-slate-800 text-sm">

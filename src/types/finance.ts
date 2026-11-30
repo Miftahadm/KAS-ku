@@ -10,6 +10,8 @@ export type ThemeMode = 'light' | 'dark';
 
 export type TableDensity = 'comfortable' | 'compact';
 
+export type AppOperationMode = 'kasku' | 'kasplus';
+
 export interface Wallet {
   id: string;
   name: string;
@@ -45,6 +47,7 @@ export interface Transaction {
   occurredAt: string;
   receiptName?: string;
   receiptDataUrl?: string;
+  posOrderId?: string;
   syncStatus: SyncStatus;
   syncVersion: number;
   deletedAt?: string | null;
@@ -64,8 +67,102 @@ export interface Budget {
   updatedAt: string;
 }
 
+export interface PosProduct {
+  id: string;
+  sku: string;
+  name: string;
+  categoryName: string;
+  unit: string;
+  sellPrice: number;
+  costPrice: number; // HPP per unit
+  stock: number;
+  minStock: number;
+  isActive: boolean;
+  deletedAt?: string | null;
+  syncVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PosOrderItem {
+  productId: string;
+  sku: string;
+  name: string;
+  unit: string;
+  qty: number;
+  unitPrice: number;
+  costPrice: number;
+  subtotal: number;
+  note?: string;
+}
+
+export type PosOrderStatus = 'COMPLETED' | 'HOLD' | 'VOIDED';
+
+export interface PosOrder {
+  id: string;
+  invoiceNumber: string;
+  items: PosOrderItem[];
+  subtotal: number;
+  discountAmount: number;
+  taxRatePct: number;
+  taxAmount: number;
+  total: number;
+  totalCogs: number;
+  grossProfit: number;
+  walletId: string;
+  paymentMethodLabel: string;
+  paidAmount: number;
+  changeAmount: number;
+  customerId?: string;
+  customerName: string;
+  cashierName: string;
+  shiftId?: string;
+  linkedTransactionId?: string;
+  status: PosOrderStatus;
+  note?: string;
+  occurredAt: string;
+  syncStatus: SyncStatus;
+  syncVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PosCustomer {
+  id: string;
+  name: string;
+  phone: string;
+  email?: string;
+  notes?: string;
+  totalSpent: number;
+  visitCount: number;
+  points: number;
+  syncVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PosShift {
+  id: string;
+  cashierName: string;
+  walletId: string;
+  openedAt: string;
+  closedAt?: string;
+  openingCash: number;
+  expectedCash: number;
+  actualCash?: number;
+  cashDifference?: number;
+  totalSales: number;
+  orderCount: number;
+  status: 'OPEN' | 'CLOSED';
+  notes?: string;
+  syncVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AppSettings {
   id: string;
+  appMode: AppOperationMode;
   brandName: string;
   entityName: string;
   welcomeHeadline: string;
@@ -79,12 +176,23 @@ export interface AppSettings {
   enableReceiptOcr: boolean;
   enableBudgetAlerts: boolean;
   autoSyncOnOnline: boolean;
+  posTaxRatePct?: number;
+  posReceiptFooter?: string;
   updatedAt: string;
 }
 
 export interface SyncQueueItem {
   id: string;
-  entity: 'transaction' | 'wallet' | 'category' | 'budget' | 'settings';
+  entity:
+    | 'transaction'
+    | 'wallet'
+    | 'category'
+    | 'budget'
+    | 'settings'
+    | 'pos_product'
+    | 'pos_order'
+    | 'pos_customer'
+    | 'pos_shift';
   entityId: string;
   action: 'UPSERT' | 'DELETE';
   queuedAt: string;
@@ -106,6 +214,10 @@ export interface FinanceDataset {
   transactions: Transaction[];
   budgets: Budget[];
   appSettings: AppSettings;
+  posProducts?: PosProduct[];
+  posOrders?: PosOrder[];
+  posCustomers?: PosCustomer[];
+  posShifts?: PosShift[];
   lastSyncedAt?: string;
 }
 

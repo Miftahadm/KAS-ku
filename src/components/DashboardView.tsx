@@ -1,12 +1,23 @@
-import { AlertTriangle, ArrowDownLeft, ArrowUpRight, CheckCircle2, FileText } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  FileText,
+  ShoppingCart,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { buildDailyCashflowSeries } from '../lib/financeEngine';
 import { formatCurrency, formatShortDate } from '../lib/format';
+import { summarizePosPerformance } from '../lib/posEngine';
 import type {
   AppSettings,
   BudgetEvaluation,
   CashflowSummary,
   Category,
+  PosOrder,
+  PosProduct,
+  PosShift,
   Transaction,
   Wallet,
 } from '../types/finance';
@@ -17,10 +28,15 @@ interface DashboardViewProps {
   transactions: Transaction[];
   categories: Category[];
   budgetEvaluations: BudgetEvaluation[];
+  posOrders?: PosOrder[];
+  posProducts?: PosProduct[];
+  activeShift?: PosShift | null;
   settings: AppSettings;
   selectedMonth: string;
   onSelectMonth: (month: string) => void;
-  onNavigateTab: (tab: 'transactions' | 'wallets' | 'reports') => void;
+  onNavigateTab: (
+    tab: 'transactions' | 'wallets' | 'reports' | 'pos_terminal' | 'pos_inventory'
+  ) => void;
   onInspectReceipt: (tx: Transaction) => void;
 }
 
@@ -30,6 +46,9 @@ export function DashboardView({
   transactions,
   categories,
   budgetEvaluations,
+  posOrders = [],
+  posProducts = [],
+  activeShift = null,
   settings,
   selectedMonth,
   onSelectMonth,
@@ -37,6 +56,15 @@ export function DashboardView({
   onInspectReceipt,
 }: DashboardViewProps) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const isKasPlus = settings.appMode === 'kasplus';
+
+  const posSummary = useMemo(
+    () =>
+      isKasPlus
+        ? summarizePosPerformance(posOrders, posProducts, selectedMonth)
+        : null,
+    [isKasPlus, posOrders, posProducts, selectedMonth]
+  );
 
   const series = useMemo(() => {
     const anchor = `${selectedMonth}-30T23:59:59.000Z`;
@@ -134,6 +162,73 @@ export function DashboardView({
           </p>
         </div>
       </section>
+
+      {/* Conditional KAS-plus POS Summary Strip (only visible when appMode === 'kasplus') */}
+      {isKasPlus && posSummary && (
+        <section
+          aria-label="Ringkasan POS KAS-plus"
+          className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                <ShoppingCart className="h-4 w-4 text-emerald-600" />
+                <span>Performa POS Terintegrasi (KAS-plus)</span>
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {activeShift
+                  ? `Shift Aktif: ${activeShift.cashierName} · ${activeShift.orderCount} struk`
+                  : 'Shift kasir belum dibuka'}{' '}
+                · Tersinkron langsung ke Buku Kas & Multi-Dompet
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('pos_inventory')}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Stok & Produk ({posSummary.lowStockProducts.length} menipis)
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('pos_terminal')}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-semibold"
+              >
+                Buka Kasir POS
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Omzet POS · {posSummary.completedCount} Struk</p>
+              <p className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                {formatCurrency(posSummary.revenue, settings.currencySymbol)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Laba Kotor (Margin {posSummary.marginPct}%)</p>
+              <p className="mt-1 text-lg font-bold font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                {formatCurrency(posSummary.grossProfit, settings.currencySymbol)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Rata-rata Nilai Struk</p>
+              <p className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                {formatCurrency(posSummary.avgTicket, settings.currencySymbol)}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500 dark:text-slate-400">Nilai Persediaan (HPP)</p>
+              <p className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white">
+                {formatCurrency(posSummary.inventoryValuationCost, settings.currencySymbol)}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Main Split: 14-Day Cashflow Chart + Budget Alerts & Wallets */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch">

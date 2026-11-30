@@ -30,6 +30,7 @@ interface TopBarProps {
   lastSyncedAt?: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  onChangeAppMode: (mode: 'kasku' | 'kasplus') => void;
   onToggleOfflineMode: () => void;
   onGoogleSignIn: () => void;
   onSwitchGoogleAccount: () => void;
@@ -56,6 +57,7 @@ export function TopBar({
   lastSyncedAt,
   theme,
   onToggleTheme,
+  onChangeAppMode,
   onToggleOfflineMode,
   onGoogleSignIn,
   onSwitchGoogleAccount,
@@ -68,6 +70,9 @@ export function TopBar({
 }: TopBarProps) {
   const accent = getAccentClasses(settings.accentColor);
   const effectiveOffline = !isInstalled || isOfflineMode || isBrowserOffline;
+  const isKasPlus = settings.appMode === 'kasplus';
+  const displayBrand =
+    isKasPlus && settings.brandName === 'KAS-ku' ? 'KAS-plus' : settings.brandName;
 
   return (
     <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
@@ -84,7 +89,7 @@ export function TopBar({
           </button>
           <div className="flex items-center gap-2 text-sm min-w-0">
             <span className="font-display font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-              {settings.brandName}
+              {displayBrand}
             </span>
             <span className="text-slate-400" aria-hidden="true">/</span>
             <h1 className="font-display font-medium text-slate-600 dark:text-slate-300 truncate">
@@ -105,9 +110,41 @@ export function TopBar({
         </div>
       </header>
 
-      {/* Workspace Control Strip: Offline-First Gate -> PWA Install -> Google Drive Online Sync */}
+      {/* Workspace Control Strip: Mode (KAS-ku / KAS-plus) + Offline-First Gate + Google Drive Sync */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 py-2.5 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-950/60 text-xs">
         <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-400">
+          {/* Interactive Mode Segmented Control */}
+          <div
+            className="inline-flex items-center gap-0.5 p-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800"
+            role="group"
+            aria-label="Mode aplikasi"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeAppMode('kasku')}
+              aria-pressed={!isKasPlus}
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                !isKasPlus
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              KAS-ku
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeAppMode('kasplus')}
+              aria-pressed={isKasPlus}
+              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                isKasPlus
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              KAS-plus · POS
+            </button>
+          </div>
+
           {!isInstalled ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:border-amber-800 dark:text-amber-300 font-medium whitespace-nowrap">
               <CloudOff className="h-3.5 w-3.5 shrink-0" />

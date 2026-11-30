@@ -6,6 +6,8 @@ import type {
   BudgetEvaluation,
   CashflowSummary,
   Category,
+  PosOrder,
+  PosProduct,
   Transaction,
   Wallet,
 } from '../types/finance';
@@ -19,18 +21,33 @@ export function exportTransactionsToExcel(params: {
   summary: CashflowSummary;
   settings: AppSettings;
   periodLabel: string;
+  posOrders?: PosOrder[];
+  posProducts?: PosProduct[];
 }): void {
-  const { transactions, wallets, categories, budgets, summary, settings, periodLabel } = params;
+  const {
+    transactions,
+    wallets,
+    categories,
+    budgets,
+    summary,
+    settings,
+    periodLabel,
+    posOrders = [],
+    posProducts = [],
+  } = params;
   const walletMap = new Map(wallets.map((w) => [w.id, w.name]));
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
 
   const wb = XLSX.utils.book_new();
+  const isPosActive = settings.appMode === 'kasplus';
+  const activeBrand =
+    isPosActive && settings.brandName === 'KAS-ku' ? 'KAS-plus' : settings.brandName;
 
   // Sheet 1: Ringkasan Eksekutif
   const summaryRows = [
     ['LAPORAN RESMI ARUS KAS & NERACA OPERASIONAL'],
     ['Entitas', settings.entityName],
-    ['Aplikasi', settings.brandName],
+    ['Aplikasi', `${activeBrand} (${isPosActive ? 'Mode POS Terpadu' : 'Mode Standar'})`],
     ['Periode Laporan', periodLabel],
     ['Tanggal Cetak', new Date().toLocaleString('id-ID')],
     [],
@@ -86,7 +103,45 @@ export function exportTransactionsToExcel(params: {
   const wsBudgets = XLSX.utils.json_to_sheet(budgetRows);
   XLSX.utils.book_append_sheet(wb, wsBudgets, 'Anggaran');
 
-  const filename = `Laporan_Arus_Kas_${settings.brandName.replace(/\s+/g, '_')}_${periodLabel}.xlsx`;
+  if (isPosActive) {
+    // Sheet 5: Penjualan POS & Laba Kotor
+    const posRows = posOrders.map((o) => ({
+      No_Struk: o.invoiceNumber,
+      Tanggal: formatShortDate(o.occurredAt),
+      Status: o.status,
+      Pelanggan: o.customerName,
+      Kasir: o.cashierName,
+      Metode_Dompet: o.paymentMethodLabel,
+      Jumlah_Item: o.items.reduce((s, i) => s + i.qty, 0),
+      Subtotal: o.subtotal,
+      Diskon: o.discountAmount,
+      Pajak: o.taxAmount,
+      Total_Bayar: o.total,
+      Total_HPP: o.totalCogs,
+      Laba_Kotor: o.grossProfit,
+    }));
+    const wsPos = XLSX.utils.json_to_sheet(posRows);
+    XLSX.utils.book_append_sheet(wb, wsPos, 'Penjualan_POS');
+
+    // Sheet 6: Inventaris Produk POS
+    const prodRows = posProducts
+      .filter((p) => !p.deletedAt)
+      .map((p) => ({
+        SKU: p.sku,
+        Produk: p.name,
+        Kategori: p.categoryName,
+        Satuan: p.unit,
+        Harga_Modal_HPP: p.costPrice,
+        Harga_Jual: p.sellPrice,
+        Stok_Tersedia: p.stock,
+        Stok_Minimum: p.minStock,
+        Nilai_Stok_HPP: p.stock * p.costPrice,
+      }));
+    const wsProd = XLSX.utils.json_to_sheet(prodRows);
+    XLSX.utils.book_append_sheet(wb, wsProd, 'Stok_POS');
+  }
+
+  const filename = `Laporan_Arus_Kas_${activeBrand.replace(/\s+/g, '_')}_${periodLabel}.xlsx`;
   XLSX.writeFile(wb, filename);
 }
 
@@ -97,10 +152,23 @@ export function exportOfficialPdfStatement(params: {
   summary: CashflowSummary;
   settings: AppSettings;
   periodLabel: string;
+  posOrders?: PosOrder[];
 }): void {
-  const { transactions, wallets, categories, summary, settings, periodLabel } = params;
+  const {
+    transactions,
+    wallets,
+    categories,
+    summary,
+    settings,
+    periodLabel,
+    posOrders = [],
+  } = params;
   const walletMap = new Map(wallets.map((w) => [w.id, w.name]));
   const catMap = new Map(categories.map((c) => [c.id, c.name]));
+
+  const isPosActive = settings.appMode === 'kasplus';
+  const activeBrand =
+    isPosActive && settings.brandName === 'KAS-ku' ? 'KAS-plus' : settings.brandName;
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
 
@@ -113,7 +181,7 @@ export function exportOfficialPdfStatement(params: {
   doc.setFontSize(10);
   doc.setTextColor(80, 90, 105);
   doc.text(
-    `Laporan Resmi Arus Kas & Buku Besar (${settings.brandName}) · Periode: ${periodLabel}`,
+    `Laporan Resmi Arus Kas & Buku Besar (${activeBrand}) · Periode: ${periodLabel}`,
     14,
     24
   );
@@ -122,16 +190,32 @@ export function exportOfficialPdfStatement(params: {
   doc.setDrawColor(210, 215, 222);
   doc.line(14, 33, 196, 33);
 
+  const summaryBody: Array<[string, string]> = [
+    ['Total Saldo Seluruh Dompet', formatCurrency(summary.totalBalance, settings.currencySymbol)],
+    ['Total Pemasukan Periode', formatCurrency(summary.periodIncome, settings.currencySymbol)],
+    ['Total Pengeluaran Periode', formatCurrency(summary.periodExpense, settings.currencySymbol)],
+    ['Arus Kas Bersih (Net Cashflow)', formatCurrency(summary.netCashflow, settings.currencySymbol)],
+  ];
+
+  if (isPosActive) {
+    const completedPos = posOrders.filter((o) => o.status === 'COMPLETED');
+    const posRevenue = completedPos.reduce((s, o) => s + o.total, 0);
+    const posProfit = completedPos.reduce((s, o) => s + o.grossProfit, 0);
+    summaryBody.push([
+      `Omzet POS (${completedPos.length} Struk)`,
+      formatCurrency(posRevenue, settings.currencySymbol),
+    ]);
+    summaryBody.push([
+      'Laba Kotor POS (Omzet - HPP)',
+      formatCurrency(posProfit, settings.currencySymbol),
+    ]);
+  }
+
   // Summary Table
   autoTable(doc, {
     startY: 37,
     head: [['Ringkasan Posisi Keuangan', 'Nominal']],
-    body: [
-      ['Total Saldo Seluruh Dompet', formatCurrency(summary.totalBalance, settings.currencySymbol)],
-      ['Total Pemasukan Periode', formatCurrency(summary.periodIncome, settings.currencySymbol)],
-      ['Total Pengeluaran Periode', formatCurrency(summary.periodExpense, settings.currencySymbol)],
-      ['Arus Kas Bersih (Net Cashflow)', formatCurrency(summary.netCashflow, settings.currencySymbol)],
-    ],
+    body: summaryBody,
     theme: 'grid',
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 9 },
     bodyStyles: { fontSize: 9 },
@@ -164,12 +248,12 @@ export function exportOfficialPdfStatement(params: {
     doc.setFontSize(8.5);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `Dokumen ini dihasilkan otomatis oleh sistem ${settings.brandName} Offline-First Ledger.`,
+      `Dokumen ini dihasilkan otomatis oleh sistem ${activeBrand} Offline-First Ledger.`,
       14,
       finalY + 12
     );
   }
 
-  const filename = `Laporan_Resmi_${settings.brandName.replace(/\s+/g, '_')}_${periodLabel}.pdf`;
+  const filename = `Laporan_Resmi_${activeBrand.replace(/\s+/g, '_')}_${periodLabel}.pdf`;
   doc.save(filename);
 }

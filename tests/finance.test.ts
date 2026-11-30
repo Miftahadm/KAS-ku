@@ -6,7 +6,20 @@ import {
   evaluateBudgets,
   mergeEntitiesLWW,
 } from '../src/lib/financeEngine.ts';
-import type { Budget, Category, Transaction, Wallet } from '../src/types/finance.ts';
+import {
+  applyPosSaleToProducts,
+  calculatePosCartTotals,
+  summarizePosPerformance,
+} from '../src/lib/posEngine.ts';
+import type {
+  Budget,
+  Category,
+  PosOrder,
+  PosOrderItem,
+  PosProduct,
+  Transaction,
+  Wallet,
+} from '../src/types/finance.ts';
 
 const baseTime = '2026-11-30T08:00:00.000Z';
 
@@ -126,4 +139,84 @@ test('mergeEntitiesLWW menyelesaikan sinkronisasi offline-online tanpa konflik',
   assert.equal(merged.length, 1);
   assert.equal(merged[0].amount, 2500);
   assert.equal(conflictCount, 1);
+});
+
+test('KAS-plus POS engine menghitung total keranjang, diskon, pajak, HPP, dan mutasi stok dengan akurat', () => {
+  const products: PosProduct[] = [
+    {
+      id: 'p-1',
+      sku: 'KSP-001',
+      name: 'Kopi Susu',
+      categoryName: 'Minuman',
+      unit: 'cup',
+      sellPrice: 25000,
+      costPrice: 10000,
+      stock: 20,
+      minStock: 5,
+      isActive: true,
+      syncVersion: 1,
+      createdAt: baseTime,
+      updatedAt: baseTime,
+    },
+  ];
+
+  const items: PosOrderItem[] = [
+    {
+      productId: 'p-1',
+      sku: 'KSP-001',
+      name: 'Kopi Susu',
+      unit: 'cup',
+      qty: 4,
+      unitPrice: 25000,
+      costPrice: 10000,
+      subtotal: 100000,
+    },
+  ];
+
+  const totals = calculatePosCartTotals(items, 10000, 10);
+  assert.equal(totals.subtotal, 100000);
+  assert.equal(totals.discountApplied, 10000);
+  assert.equal(totals.taxableBase, 90000);
+  assert.equal(totals.taxAmount, 9000);
+  assert.equal(totals.total, 99000);
+  assert.equal(totals.totalCogs, 40000);
+  assert.equal(totals.grossProfit, 50000);
+
+  const deducted = applyPosSaleToProducts(products, items, 'deduct');
+  assert.equal(deducted[0].stock, 16);
+
+  const restored = applyPosSaleToProducts(deducted, items, 'restore');
+  assert.equal(restored[0].stock, 20);
+
+  const orders: PosOrder[] = [
+    {
+      id: 'pos-1',
+      invoiceNumber: 'INV-001',
+      items,
+      subtotal: totals.subtotal,
+      discountAmount: totals.discountApplied,
+      taxRatePct: 10,
+      taxAmount: totals.taxAmount,
+      total: totals.total,
+      totalCogs: totals.totalCogs,
+      grossProfit: totals.grossProfit,
+      walletId: 'w-1',
+      paymentMethodLabel: 'Kas Tunai',
+      paidAmount: 100000,
+      changeAmount: 1000,
+      customerName: 'Umum',
+      cashierName: 'Kasir',
+      status: 'COMPLETED',
+      occurredAt: baseTime,
+      syncStatus: 'PENDING',
+      syncVersion: 1,
+      createdAt: baseTime,
+      updatedAt: baseTime,
+    },
+  ];
+
+  const perf = summarizePosPerformance(orders, deducted, '2026-11');
+  assert.equal(perf.revenue, 99000);
+  assert.equal(perf.grossProfit, 50000);
+  assert.equal(perf.completedCount, 1);
 });

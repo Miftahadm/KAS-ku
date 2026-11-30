@@ -11,6 +11,8 @@ import type {
   BudgetEvaluation,
   CashflowSummary,
   Category,
+  PosOrder,
+  PosProduct,
   Transaction,
   Wallet,
 } from '../types/finance';
@@ -24,6 +26,8 @@ interface ReportsViewProps {
   settings: AppSettings;
   selectedMonth: string;
   onSelectMonth: (month: string) => void;
+  posOrders?: PosOrder[];
+  posProducts?: PosProduct[];
 }
 
 export function ReportsView({
@@ -35,6 +39,8 @@ export function ReportsView({
   settings,
   selectedMonth,
   onSelectMonth,
+  posOrders = [],
+  posProducts = [],
 }: ReportsViewProps) {
   const accent = getAccentClasses(settings.accentColor);
 
@@ -44,6 +50,11 @@ export function ReportsView({
         (t) => !t.deletedAt && t.occurredAt.slice(0, 7) === selectedMonth
       ),
     [transactions, selectedMonth]
+  );
+
+  const periodPosOrders = useMemo(
+    () => posOrders.filter((o) => o.occurredAt.slice(0, 7) === selectedMonth),
+    [posOrders, selectedMonth]
   );
 
   const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
@@ -57,6 +68,7 @@ export function ReportsView({
       summary,
       settings,
       periodLabel: selectedMonth,
+      posOrders: periodPosOrders,
     });
   };
 
@@ -69,6 +81,8 @@ export function ReportsView({
       summary,
       settings,
       periodLabel: selectedMonth,
+      posOrders: periodPosOrders,
+      posProducts,
     });
   };
 
