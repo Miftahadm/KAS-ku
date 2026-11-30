@@ -1,0 +1,115 @@
+// KAS-ku Hybrid Database Schema (Prisma)
+// Mendukung SQLite Lokal (Offline-First) & Supabase PostgreSQL (Cloud Sync)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql" // Ubah ke "sqlite" untuk target mobile/local build
+  url      = env("SUPABASE_URL")
+}
+
+model Wallet {
+  id           String        @id @default(uuid())
+  name         String
+  type         WalletType
+  currency     String        @default("IDR")
+  balance      BigInt        @default(0)
+  accountCode  String?
+  isArchived   Boolean       @default(false)
+  syncVersion  Int           @default(1)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  transactions Transaction[]
+}
+
+model Category {
+  id           String          @id @default(uuid())
+  name         String
+  type         TransactionType
+  colorToken   String          @default("emerald")
+  syncVersion  Int             @default(1)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  transactions Transaction[]
+  budgets      Budget[]
+}
+
+model Transaction {
+  id              String          @id @default(uuid())
+  walletId        String
+  targetWalletId  String?
+  categoryId      String
+  type            TransactionType
+  amount          BigInt
+  description     String
+  merchant        String?
+  occurredAt      DateTime
+  receiptName     String?
+  receiptDataUrl  String?
+  syncStatus      SyncStatus      @default(SYNCED)
+  syncVersion     Int             @default(1)
+  deletedAt       DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  wallet   Wallet   @relation(fields: [walletId], references: [id])
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@index([occurredAt])
+  @@index([walletId])
+  @@index([categoryId])
+}
+
+model Budget {
+  id             String   @id @default(uuid())
+  categoryId     String
+  periodMonth    String   // Format: YYYY-MM
+  limitAmount    BigInt
+  alertThreshold Int      @default(80)
+  notifyTelegram Boolean  @default(true)
+  syncVersion    Int      @default(1)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@unique([categoryId, periodMonth])
+}
+
+model AppSettings {
+  id                 String   @id @default("global")
+  brandName          String   @default("KAS-ku")
+  entityName         String   @default("UMKM Mandiri Nusantara")
+  welcomeHeadline    String   @default("Ringkasan Arus Kas & Operasional")
+  tagline            String   @default("Pencatatan kas offline-first dengan sinkronisasi cloud otomatis.")
+  accentColor        String   @default("emerald")
+  defaultTheme       String   @default("light")
+  tableDensity       String   @default("comfortable")
+  currencySymbol     String   @default("Rp")
+  apkVersion         String   @default("2.4.0")
+  apkDownloadUrl     String   @default("")
+  enableReceiptOcr   Boolean  @default(true)
+  enableBudgetAlerts Boolean  @default(true)
+  autoSyncOnOnline   Boolean  @default(true)
+  updatedAt          DateTime @updatedAt
+}
+
+enum WalletType {
+  CASH
+  BANK
+  EWALLET
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum SyncStatus {
+  PENDING
+  SYNCED
+  CONFLICT
+}

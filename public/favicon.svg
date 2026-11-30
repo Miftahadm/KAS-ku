@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#059669" />
+  <rect x="6" y="6" width="52" height="52" rx="12" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2" />
+  <!-- Ledger spine (vertical bar of K) -->
+  <path d="M20 17V47" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" />
+  <!-- Upper cashflow arrow stroke of K -->
+  <path d="M26 32L43 18" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M34 17.5H43.5V27" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- Lower ledger fold stroke of K -->
+  <path d="M27.5 32.5L44 46.5" stroke="#D1FAE5" stroke-width="5.5" stroke-linecap="round" />
+  <!-- Coin / vault dot -->
+  <circle cx="45.5" cy="33" r="3.5" fill="#D1FAE5" />
+</svg>

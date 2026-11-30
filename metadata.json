@@ -1,0 +1,6 @@
+{
+  "name": "KAS-ku",
+  "description": "Manajemen Keuangan & Arus Kas Offline-First (Personal & UMKM) dengan Sinkronisasi GitHub, Admin CMS Terenkripsi, Laporan PDF/Excel, dan Arsitektur 6-Lapis DevOps.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

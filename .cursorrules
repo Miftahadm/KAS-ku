@@ -1,0 +1,27 @@
+# KAS-ku — Engineering & Security Rules (.cursorrules)
+# Lapisan 1: AI & Developer Guardrails
+
+## 1. TypeScript Strict Discipline
+- Wajib menggunakan TypeScript strict mode (`strict: true`, hindari `any` eksplisit maupun implisit).
+- Seluruh kalkulasi finansial (arus kas, saldo dompet, utilisasi anggaran, dan rekonsiliasi) harus menggunakan fungsi murni deterministik di `src/lib/financeEngine.ts` dengan angka bulat Rupiah atau presisi integer sen untuk mencegah floating-point drift.
+- Gunakan `tabular-nums` (`font-mono-tabular`) pada seluruh angka nominal, saldo, dan kolom tabel keuangan.
+
+## 2. Clean Architecture: Offline-First & Online Sync
+- Storage utama sisi klien adalah database lokal (IndexedDB / SQLite / WatermelonDB adapter di `src/lib/offlineDb.ts`).
+- Setiap mutasi data (`CREATE`, `UPDATE`, `DELETE`) pada tabel `Transactions`, `Wallets`, `Categories`, `Budgets`, dan `AppSettings` wajib ditulis ke penyimpanan lokal terlebih dahulu dan dicatat ke antrean `sync_queue`.
+- Ketika koneksi online aktif atau pengguna menekan Sinkronisasi, `POST /api/sync/github` menjalankan rekonsiliasi Last-Write-Wins (LWW) berbasis timestamp `updatedAt` dan `syncVersion` agar tidak terjadi konflik data.
+- Dilarang memblokir interaksi pencatatan kas ketika offline atau mengalami latensi jaringan.
+
+## 3. Security & Admin Credential Rules
+- DILARANG KERAS melakukan hardcode kredensial, PIN, atau API key (termasuk PIN admin standar seperti '2011', `GITHUB_ACCESS_TOKEN`, `SENTRY_DSN`, `TELEGRAM_BOT_TOKEN`) di dalam kode sumber frontend maupun backend.
+- Kredensial Admin CMS wajib di-hash di sisi server menggunakan `crypto.scryptSync` dengan salt acak per-user dan diverifikasi melalui `crypto.timingSafeEqual`.
+- Nilai hash admin disimpan pada environment variable `ADMIN_SECRET_HASH` (atau di-claim saat first-run setup pada server store terproteksi yang langsung terkunci setelah klaim).
+- Token sesi admin (`Authorization: Bearer`) hanya boleh disimpan di memori JS/React (dilarang disimpan di `localStorage` atau `sessionStorage`).
+
+## 4. High-Performance Rendering untuk Daftar Transaksi Besar
+- Daftar transaksi (`TransactionsView`) harus mendukung ribuan entri tanpa lag menggunakan paginasi/windowing yang efisien, pencarian client-side terindeks, dan memoization pada agregasi ringkasan.
+- Lampiran struk (`receiptDataUrl`) dikompresi sebelum disimpan di penyimpanan lokal dan dimuat secara lazy hanya saat modal detail/preview dibuka.
+
+## 5. Monitoring, Testing & Observability (6-Lapis)
+- Setiap error kritis runtime diteruskan ke `server/monitoring.ts` untuk pelaporan Sentry dan webhook Telegram/Zapier.
+- Setiap perubahan pada logika kalkulasi wajib lolos unit test (`npm run test:unit`) dan skenario E2E `Simulated Offline` + ekspor PDF/Excel (`npm run test:e2e`).
